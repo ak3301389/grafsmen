@@ -567,6 +567,30 @@ class _ShiftCalendarState extends State<ShiftCalendar> {
     return pos < 3;
   }
 
+  void _openStatsScreen() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) => StatsScreen(
+          startDate: _startDate,
+          hourlyRate: _hourlyRate,
+          months: _months,
+          isWorkDay: _isWorkDay,
+          shiftDuration: _getShiftDurationForDate,
+          onSelectMonth: (monthDate) {
+            final index = (monthDate.year - 2026) * 12 + monthDate.month - 1;
+            if (index >= 0 && _pageController.hasClients) {
+              _pageController.jumpToPage(index);
+            }
+            setState(() {
+              _currentMonth = monthDate;
+            });
+          },
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_isLoading) {
@@ -590,6 +614,11 @@ class _ShiftCalendarState extends State<ShiftCalendar> {
                 (now.year - 2026) * 12 + now.month - 1,
               );
             },
+          ),
+          IconButton(
+            icon: const Icon(Icons.bar_chart_rounded),
+            tooltip: 'Статистика',
+            onPressed: _openStatsScreen,
           ),
           IconButton(
             icon: const Icon(Icons.settings),
@@ -1547,5 +1576,260 @@ class _ShiftCalendarState extends State<ShiftCalendar> {
       });
       _saveToCloud();
     }
+  }
+}
+
+class _MonthStats {
+  final DateTime month;
+  final int shifts;
+  final double hours;
+  final double earned;
+
+  const _MonthStats({
+    required this.month,
+    required this.shifts,
+    required this.hours,
+    required this.earned,
+  });
+}
+
+class StatsScreen extends StatelessWidget {
+  final DateTime? startDate;
+  final double hourlyRate;
+  final List<String> months;
+  final bool? Function(DateTime) isWorkDay;
+  final double Function(DateTime) shiftDuration;
+  final ValueChanged<DateTime> onSelectMonth;
+
+  const StatsScreen({
+    super.key,
+    required this.startDate,
+    required this.hourlyRate,
+    required this.months,
+    required this.isWorkDay,
+    required this.shiftDuration,
+    required this.onSelectMonth,
+  });
+
+  static String _formatDate(DateTime date) {
+    final day = date.day.toString().padLeft(2, '0');
+    final month = date.month.toString().padLeft(2, '0');
+    return '$day.$month.${date.year}';
+  }
+
+  Widget _buildSummaryRow(String label, String value, {Color? valueColor}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(
+            label,
+            style: const TextStyle(color: Colors.grey, fontSize: 14),
+          ),
+          Text(
+            value,
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+              color: valueColor,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final start = startDate == null
+        ? null
+        : DateTime(startDate!.year, startDate!.month, startDate!.day);
+
+    final stats = <_MonthStats>[];
+    if (start != null && !start.isAfter(today)) {
+      final monthDates = <DateTime>[];
+      var cursor = DateTime(start.year, start.month, 1);
+      final lastMonth = DateTime(today.year, today.month, 1);
+      while (!cursor.isAfter(lastMonth)) {
+        monthDates.add(cursor);
+        cursor = DateTime(cursor.year, cursor.month + 1, 1);
+      }
+
+      // Свежие месяцы сверху.
+      for (final month in monthDates.reversed) {
+        final monthStart = DateTime(month.year, month.month, 1);
+        final monthEnd = DateTime(month.year, month.month + 1, 0);
+        final rangeStart = start.isAfter(monthStart) ? start : monthStart;
+        final rangeEnd = today.isBefore(monthEnd) ? today : monthEnd;
+
+        int shifts = 0;
+        double hours = 0.0;
+        final totalDays = rangeEnd.difference(rangeStart).inDays + 1;
+        for (int i = 0; i < totalDays; i++) {
+          final date = DateTime(
+            rangeStart.year,
+            rangeStart.month,
+            rangeStart.day + i,
+          );
+          if (isWorkDay(date) == true) {
+            shifts++;
+            hours += shiftDuration(date);
+          }
+        }
+        stats.add(
+          _MonthStats(
+            month: month,
+            shifts: shifts,
+            hours: hours,
+            earned: hours * hourlyRate,
+          ),
+        );
+      }
+    }
+
+    int totalShifts = 0;
+    double totalHours = 0.0;
+    for (final item in stats) {
+      totalShifts += item.shifts;
+      totalHours += item.hours;
+    }
+    final totalEarned = totalHours * hourlyRate;
+    final averageEarned = stats.isEmpty ? 0.0 : totalEarned / stats.length;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text(
+          'Статистика',
+          style: TextStyle(fontWeight: FontWeight.bold),
+        ),
+        centerTitle: true,
+      ),
+      body: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFFF8BBD0), Color(0xFFB2EBF2), Color(0xFFFFF9C4)],
+          ),
+        ),
+        child: Column(
+          children: [
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.85),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    start == null ? 'Итого' : 'Итого с ${_formatDate(start)}',
+                    style: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  _buildSummaryRow('Смен', '$totalShifts'),
+                  _buildSummaryRow('Часов', totalHours.toStringAsFixed(1)),
+                  _buildSummaryRow(
+                    'Заработано',
+                    '${totalEarned.toStringAsFixed(0)} ₽',
+                    valueColor: Colors.green,
+                  ),
+                  _buildSummaryRow(
+                    'В среднем в месяц',
+                    '${averageEarned.toStringAsFixed(0)} ₽',
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: stats.isEmpty
+                  ? const Center(
+                      child: Padding(
+                        padding: EdgeInsets.all(16),
+                        child: Text(
+                          'Укажите дату начала цикла в настройках',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: Colors.grey),
+                        ),
+                      ),
+                    )
+                  : ListView.builder(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                      itemCount: stats.length,
+                      itemBuilder: (context, index) {
+                        final item = stats[index];
+                        final monthName = months[item.month.month - 1];
+                        final title =
+                            '${monthName[0].toUpperCase()}${monthName.substring(1)} ${item.month.year}';
+                        return Container(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.85),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Material(
+                            color: Colors.transparent,
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(12),
+                              onTap: () {
+                                onSelectMonth(item.month);
+                                Navigator.pop(context);
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.all(12),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Text(
+                                          title,
+                                          style: const TextStyle(
+                                            fontSize: 16,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                        Text(
+                                          '${item.earned.toStringAsFixed(0)} ₽',
+                                          style: const TextStyle(
+                                            fontSize: 16,
+                                            fontWeight: FontWeight.bold,
+                                            color: Colors.green,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      'Смен: ${item.shifts} • Часов: ${item.hours.toStringAsFixed(1)}',
+                                      style: const TextStyle(
+                                        color: Colors.grey,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
