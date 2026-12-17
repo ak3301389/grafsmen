@@ -6,8 +6,6 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
-import 'firebase_options.dart';
-
 import 'package:package_info_plus/package_info_plus.dart';
 
 import 'dart:convert';
@@ -15,8 +13,6 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:open_filex/open_filex.dart';
-
-import 'dart:io';
 
 import 'package:dio/dio.dart';
 
@@ -27,7 +23,7 @@ import 'package:flutter_timezone/flutter_timezone.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  await Firebase.initializeApp();
   runApp(const MyApp());
 }
 
@@ -61,14 +57,15 @@ class AuthGate extends StatelessWidget {
   Widget build(BuildContext context) {
     return StreamBuilder<User?>(
       stream: FirebaseAuth.instance.authStateChanges(),
+      initialData: FirebaseAuth.instance.currentUser,
       builder: (context, snapshot) {
+        if (snapshot.data != null) {
+          return const ShiftCalendar();
+        }
         if (snapshot.connectionState == ConnectionState.waiting) {
           return const Scaffold(
             body: Center(child: CircularProgressIndicator()),
           );
-        }
-        if (snapshot.hasData && snapshot.data != null) {
-          return const ShiftCalendar();
         }
         return const LoginScreen();
       },
@@ -207,8 +204,6 @@ class _ShiftCalendarState extends State<ShiftCalendar> {
 
   double _hourlyRate = 0.0;
   double _shiftHours = 12.0;
-  TimeOfDay _shiftStartTime = const TimeOfDay(hour: 9, minute: 0);
-  TimeOfDay _shiftEndTime = const TimeOfDay(hour: 21, minute: 0);
   TimeOfDay _weekdayStart = const TimeOfDay(hour: 7, minute: 30);
   TimeOfDay _weekdayEnd = const TimeOfDay(hour: 21, minute: 0);
   TimeOfDay _weekendStart = const TimeOfDay(hour: 8, minute: 0);
@@ -217,6 +212,7 @@ class _ShiftCalendarState extends State<ShiftCalendar> {
   int _notifyMinutesBefore = 0;
   bool _notificationsEnabled = true;
   bool _isStatsExpanded = false;
+  bool _isOverallStats = false;
   bool _isLoading = true;
   String _appVersion = '';
   final FlutterLocalNotificationsPlugin _notifications =
@@ -350,54 +346,70 @@ class _ShiftCalendarState extends State<ShiftCalendar> {
       return;
     }
     try {
-      final doc = await _db.collection('users').doc(_user!.uid).get();
-      if (doc.exists) {
-        final data = doc.data()!;
-        setState(() {
-          if (data['start_date'] != null) {
-            _startDate = DateTime.parse(data['start_date']);
-          }
-          _hourlyRate = (data['hourly_rate'] ?? 0.0).toDouble();
-          if (data['weekday_start_hour'] != null) {
-            _weekdayStart = TimeOfDay(
-              hour: data['weekday_start_hour'],
-              minute: data['weekday_start_minute'] ?? 0,
-            );
-          }
-          if (data['weekday_end_hour'] != null) {
-            _weekdayEnd = TimeOfDay(
-              hour: data['weekday_end_hour'],
-              minute: data['weekday_end_minute'] ?? 0,
-            );
-          }
-          if (data['weekend_start_hour'] != null) {
-            _weekendStart = TimeOfDay(
-              hour: data['weekend_start_hour'],
-              minute: data['weekend_start_minute'] ?? 0,
-            );
-          }
-          if (data['weekend_end_hour'] != null) {
-            _weekendEnd = TimeOfDay(
-              hour: data['weekend_end_hour'],
-              minute: data['weekend_end_minute'] ?? 0,
-            );
-          }
-          _notifyHoursBefore = data['notify_hours_before'] ?? 12;
-          _notifyMinutesBefore = data['notify_minutes_before'] ?? 0;
-          _notificationsEnabled = data['notifications_enabled'] ?? true;
-          _shiftHours = (data['shift_hours'] ?? 12.0).toDouble();
-          final eventsList = data['events'] as List<dynamic>? ?? [];
-          _events.clear();
-          for (var e in eventsList) {
-            _events.add(ShiftEvent.fromMap(Map<String, dynamic>.from(e)));
-          }
-        });
+      final cachedDoc = await _db
+          .collection('users')
+          .doc(_user.uid)
+          .get(const GetOptions(source: Source.cache));
+      if (cachedDoc.exists) {
+        _applyUserData(cachedDoc.data()!);
+      }
+    } catch (e) {
+      debugPrint('Кэш недоступен: $e');
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+      }
+    }
+    try {
+      final doc = await _db.collection('users').doc(_user.uid).get();
+      if (doc.exists && mounted) {
+        _applyUserData(doc.data()!);
       }
     } catch (e) {
       debugPrint('Ошибка загрузки из облака: $e');
-    } finally {
-      setState(() => _isLoading = false);
     }
+  }
+
+  void _applyUserData(Map<String, dynamic> data) {
+    setState(() {
+      if (data['start_date'] != null) {
+        _startDate = DateTime.parse(data['start_date']);
+      }
+      _hourlyRate = (data['hourly_rate'] ?? 0.0).toDouble();
+      if (data['weekday_start_hour'] != null) {
+        _weekdayStart = TimeOfDay(
+          hour: data['weekday_start_hour'],
+          minute: data['weekday_start_minute'] ?? 0,
+        );
+      }
+      if (data['weekday_end_hour'] != null) {
+        _weekdayEnd = TimeOfDay(
+          hour: data['weekday_end_hour'],
+          minute: data['weekday_end_minute'] ?? 0,
+        );
+      }
+      if (data['weekend_start_hour'] != null) {
+        _weekendStart = TimeOfDay(
+          hour: data['weekend_start_hour'],
+          minute: data['weekend_start_minute'] ?? 0,
+        );
+      }
+      if (data['weekend_end_hour'] != null) {
+        _weekendEnd = TimeOfDay(
+          hour: data['weekend_end_hour'],
+          minute: data['weekend_end_minute'] ?? 0,
+        );
+      }
+      _notifyHoursBefore = data['notify_hours_before'] ?? 12;
+      _notifyMinutesBefore = data['notify_minutes_before'] ?? 0;
+      _notificationsEnabled = data['notifications_enabled'] ?? true;
+      _shiftHours = (data['shift_hours'] ?? 12.0).toDouble();
+      final eventsList = data['events'] as List<dynamic>? ?? [];
+      _events.clear();
+      for (var e in eventsList) {
+        _events.add(ShiftEvent.fromMap(Map<String, dynamic>.from(e)));
+      }
+    });
   }
 
   Future<void> _scheduleNotifications() async {
@@ -421,26 +433,16 @@ class _ShiftCalendarState extends State<ShiftCalendar> {
 
     if (tomorrowEvents.isEmpty && !isWorkTomorrow) return;
 
-    String title = 'Напоминание на завтра';
-    String body = '';
-
-    if (isWorkTomorrow && tomorrowEvents.isNotEmpty) {
-      body = 'Завтра рабочая смена и ${tomorrowEvents.length} событий.';
-    } else if (isWorkTomorrow) {
-      body = 'Завтра рабочая смена.';
-    } else if (tomorrowEvents.isNotEmpty) {
-      body = 'Завтра: ${tomorrowEvents.map((e) => e.title).join(', ')}.';
-    }
-
     final now = DateTime.now();
 
     if (isWorkTomorrow) {
+      final shiftStartTime = _getShiftStartTime(tomorrowDate);
       final shiftStart = DateTime(
         tomorrowDate.year,
         tomorrowDate.month,
         tomorrowDate.day,
-        _shiftStartTime.hour,
-        _shiftStartTime.minute,
+        shiftStartTime.hour,
+        shiftStartTime.minute,
       );
 
       final scheduledTime = shiftStart.subtract(
@@ -469,6 +471,8 @@ class _ShiftCalendarState extends State<ShiftCalendar> {
     int notificationId = 1;
     for (var event in tomorrowEvents) {
       if (event.reminderMinutes != null && event.startTime != null) {
+        if (!mounted) return;
+        final startTimeText = event.startTime!.format(context);
         final eventTime = DateTime(
           tomorrowDate.year,
           tomorrowDate.month,
@@ -484,7 +488,7 @@ class _ShiftCalendarState extends State<ShiftCalendar> {
           await _notifications.zonedSchedule(
             id: notificationId,
             title: 'Событие: ${event.title}',
-            body: 'Начало в ${event.startTime!.format(context)}',
+            body: 'Начало в $startTimeText',
             scheduledDate: tz.TZDateTime.from(eventReminderTime, tz.local),
             notificationDetails: const NotificationDetails(
               android: AndroidNotificationDetails(
@@ -505,7 +509,7 @@ class _ShiftCalendarState extends State<ShiftCalendar> {
   Future<void> _saveToCloud() async {
     if (_user == null) return;
     try {
-      await _db.collection('users').doc(_user!.uid).set({
+      await _db.collection('users').doc(_user.uid).set({
         'start_date': _startDate?.toIso8601String(),
         'hourly_rate': _hourlyRate,
         'weekday_start_hour': _weekdayStart.hour,
@@ -546,7 +550,7 @@ class _ShiftCalendarState extends State<ShiftCalendar> {
     final end = _getShiftEndTime(date);
     final startMinutes = start.hour * 60 + start.minute;
     final endMinutes = end.hour * 60 + end.minute;
-    return (endMinutes - startMinutes) / 60.0;
+    return ((endMinutes - startMinutes) / 60.0 - 1.0).clamp(0.0, 24.0);
   }
 
   bool? _isWorkDay(DateTime date) {
@@ -782,7 +786,7 @@ class _ShiftCalendarState extends State<ShiftCalendar> {
           margin: const EdgeInsets.all(2),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(8),
-            border: isToday ? Border.all(color: Colors.blue, width: 2) : null,
+            border: isToday ? Border.all(color: Colors.deepOrange, width: 2.5) : null,
             color: bgColor,
           ),
           child: Stack(
@@ -848,15 +852,34 @@ class _ShiftCalendarState extends State<ShiftCalendar> {
   }
 
   Widget _buildStats() {
-    int shiftsDone = 0;
-    double totalHours = 0.0;
+    // Заголовок выбранного в календаре месяца, например «Ноябрь 2026».
+    final monthName = _months[_currentMonth.month - 1];
+    final monthTitle =
+        '${monthName[0].toUpperCase()}${monthName.substring(1)} ${_currentMonth.year}';
 
+    // Статистика за открытый месяц (без ограничения по «сегодня»).
+    int monthShifts = 0;
+    double monthHours = 0.0;
+    final daysInMonth = DateTime(
+      _currentMonth.year,
+      _currentMonth.month + 1,
+      0,
+    ).day;
+    for (int i = 0; i < daysInMonth; i++) {
+      final date = DateTime(_currentMonth.year, _currentMonth.month, i + 1);
+      if (_isWorkDay(date) == true) {
+        monthShifts++;
+        monthHours += _getShiftDurationForDate(date);
+      }
+    }
+    final monthEarned = monthHours * _hourlyRate;
+
+    // Общая статистика от даты старта цикла по сегодня включительно.
+    int overallShifts = 0;
+    double overallHours = 0.0;
     if (_startDate != null) {
-      final today = DateTime(
-        DateTime.now().year,
-        DateTime.now().month,
-        DateTime.now().day,
-      );
+      final now = DateTime.now();
+      final today = DateTime(now.year, now.month, now.day);
       final start = DateTime(
         _startDate!.year,
         _startDate!.month,
@@ -866,23 +889,92 @@ class _ShiftCalendarState extends State<ShiftCalendar> {
       if (today.isAfter(start) || today.isAtSameMomentAs(start)) {
         final totalDays = today.difference(start).inDays + 1;
         for (int i = 0; i < totalDays; i++) {
-          final date = start.add(Duration(days: i));
-          final pos = i % 6;
-          if (pos < 3) {
-            shiftsDone++;
-            totalHours += _getShiftDurationForDate(date);
+          final date = DateTime(start.year, start.month, start.day + i);
+          if (_isWorkDay(date) == true) {
+            overallShifts++;
+            overallHours += _getShiftDurationForDate(date);
           }
         }
       }
     }
+    final overallEarned = overallHours * _hourlyRate;
 
-    final totalEarned = totalHours * _hourlyRate;
+    Widget buildStatsRow(int shifts, double hours, double earned) {
+      return Row(
+        mainAxisAlignment: MainAxisAlignment.spaceAround,
+        children: [
+          Column(
+            children: [
+              const Text(
+                'Смен',
+                style: TextStyle(color: Colors.grey, fontSize: 12),
+              ),
+              Text(
+                '$shifts',
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ],
+          ),
+          Column(
+            children: [
+              const Text(
+                'Часов',
+                style: TextStyle(color: Colors.grey, fontSize: 12),
+              ),
+              Text(
+                hours.toStringAsFixed(1),
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ],
+          ),
+          Column(
+            children: [
+              const Text(
+                'Заработано',
+                style: TextStyle(color: Colors.grey, fontSize: 12),
+              ),
+              Text(
+                '${earned.toStringAsFixed(0)} ₽',
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.green,
+                ),
+              ),
+            ],
+          ),
+        ],
+      );
+    }
 
     return GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: () {
         setState(() {
           _isStatsExpanded = !_isStatsExpanded;
+          if (!_isStatsExpanded) {
+            _isOverallStats = false;
+          }
         });
+      },
+      onVerticalDragEnd: (details) {
+        if (!_isStatsExpanded) return;
+        final velocity = details.primaryVelocity ?? 0;
+        if (velocity < -100) {
+          setState(() {
+            _isOverallStats = true;
+          });
+        } else if (velocity > 100) {
+          setState(() {
+            _isOverallStats = false;
+          });
+        }
       },
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 300),
@@ -899,7 +991,10 @@ class _ShiftCalendarState extends State<ShiftCalendar> {
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                Text('Статистика', style: const TextStyle(fontSize: 16)),
+                Text(
+                  monthTitle,
+                  style: const TextStyle(fontSize: 16),
+                ),
                 Icon(
                   _isStatsExpanded
                       ? Icons.keyboard_arrow_down
@@ -909,57 +1004,27 @@ class _ShiftCalendarState extends State<ShiftCalendar> {
             ),
             if (_isStatsExpanded) ...[
               const SizedBox(height: 12),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceAround,
-                children: [
-                  Column(
-                    children: [
-                      const Text(
-                        'Смен',
-                        style: TextStyle(color: Colors.grey, fontSize: 12),
-                      ),
-                      Text(
-                        '$shiftsDone',
-                        style: const TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ],
-                  ),
-                  Column(
-                    children: [
-                      const Text(
-                        'Часов',
-                        style: TextStyle(color: Colors.grey, fontSize: 12),
-                      ),
-                      Text(
-                        '${totalHours.toStringAsFixed(1)}',
-                        style: const TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ],
-                  ),
-                  Column(
-                    children: [
-                      const Text(
-                        'Заработано',
-                        style: TextStyle(color: Colors.grey, fontSize: 12),
-                      ),
-                      Text(
-                        '${totalEarned.toStringAsFixed(0)} ₽',
-                        style: const TextStyle(
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.green,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
+              buildStatsRow(monthShifts, monthHours, monthEarned),
+              if (_isOverallStats) ...[
+                const Divider(),
+                const Text(
+                  'Общая статистика',
+                  style: TextStyle(fontSize: 16),
+                ),
+                const SizedBox(height: 12),
+                buildStatsRow(overallShifts, overallHours, overallEarned),
+                const SizedBox(height: 8),
+                const Text(
+                  'Свайп вниз чтобы свернуть',
+                  style: TextStyle(color: Colors.grey, fontSize: 11),
+                ),
+              ] else ...[
+                const SizedBox(height: 8),
+                const Text(
+                  'Свайп вверх для общей статистики',
+                  style: TextStyle(color: Colors.grey, fontSize: 11),
+                ),
+              ],
             ],
           ],
         ),
@@ -1284,6 +1349,7 @@ class _ShiftCalendarState extends State<ShiftCalendar> {
                               ),
                             );
                             if (confirm == true) {
+                              if (!context.mounted) return;
                               setState(() {
                                 _events.remove(e);
                               });
@@ -1393,8 +1459,9 @@ class _ShiftCalendarState extends State<ShiftCalendar> {
                             context: context,
                             initialTime: startTime ?? TimeOfDay.now(),
                           );
-                          if (picked != null)
+                          if (picked != null) {
                             setStateDialog(() => startTime = picked);
+                          }
                         },
                         icon: const Icon(Icons.access_time, size: 18),
                         label: Text(
@@ -1409,8 +1476,9 @@ class _ShiftCalendarState extends State<ShiftCalendar> {
                             context: context,
                             initialTime: endTime ?? TimeOfDay.now(),
                           );
-                          if (picked != null)
+                          if (picked != null) {
                             setStateDialog(() => endTime = picked);
+                          }
                         },
                         icon: const Icon(Icons.access_time_filled, size: 18),
                         label: Text(
@@ -1421,7 +1489,7 @@ class _ShiftCalendarState extends State<ShiftCalendar> {
                   ),
                   const SizedBox(height: 12),
                   DropdownButtonFormField<int>(
-                    value: reminderMinutes,
+                    initialValue: reminderMinutes,
                     decoration: const InputDecoration(
                       labelText: 'Напомнить за...',
                     ),

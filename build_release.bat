@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-cd /d D:\APP\grafik
+cd /d "%~dp0"
 
 for /f "tokens=2" %%a in ('findstr /b "version:" pubspec.yaml') do set "full_ver=%%a"
 
@@ -86,6 +86,12 @@ if errorlevel 1 (
 ) else (
   echo APK залит: https://github.com/ak3301389/grafsmen/releases/tag/v%major%.%minor%.%patch%.%build_num%
 )
+
+echo.
+echo === Отправка кода на GitHub ===
+git add -A
+git commit -m "Release v%major%.%minor%.%patch%.%build_num%: %comment%"
+git push origin main
 
 echo.
 echo =========================================
